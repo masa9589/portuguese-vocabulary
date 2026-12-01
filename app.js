@@ -1,9 +1,13 @@
-/* Meu Vocabulario v0.5 — review-first learning, no daily hard cap. */
+/* Meu Vocabulario v0.6 — independent directions, word/expression learning, expanded lexical notes. */
 (() => {
   'use strict';
   const WORDS = Array.isArray(window.VOCABULARY) ? window.VOCABULARY.filter(w => w && w.id && w.pt && Array.isArray(w.meanings) && w.meanings.length) : [];
   const BY_ID = new Map(WORDS.map(w => [w.id, w]));
   const KEY = 'por_vocab_v02_progress';
+  const PREF_KEY='por_vocab_v06_preferences';
+  const kindOf=w=>w.kind||(/\s/.test(w.pt)?'expression':'word');
+  const normDir=d=>d==='recall'?'recall':'read';
+  const normKind=k=>k==='expression'?'expression':'word';
   const EVENT_KEY = 'por_vocab_v02_events';
   const CYCLE_KEY = 'por_vocab_v02_cycles';
   const SESSION_KEY = 'por_vocab_v02_session';
@@ -57,16 +61,20 @@
   if(!cycles||typeof cycles!=='object'||Array.isArray(cycles))cycles={};
   if(!lessonProgress||typeof lessonProgress!=='object'||Array.isArray(lessonProgress))lessonProgress={};
   function persist() {saveJSON(KEY,progress);saveJSON(EVENT_KEY,events.slice(-MAX_EVENT_LOG));saveJSON(CYCLE_KEY,cycles);saveJSON(LESSON_PROGRESS_KEY,lessonProgress);}
+  let prefs=readJSON(PREF_KEY,{direction:'read',kind:'word',newCategory:'all'});
+  if(!prefs||typeof prefs!=='object')prefs={};
+  const selectedDir=()=>normDir(prefs.direction);
+  const selectedKind=()=>normKind(prefs.kind);
+  const selectedCategory=()=>prefs.newCategory||'all';
+  const dirLabel=d=>d==='recall'?'日 → 葡':'葡 → 日';
+  const kindLabel=k=>k==='expression'?'熟語・複数語表現':'単語';
+  const matches=(w,cat,kind)=>kindOf(w)===kind&&(cat==='all'||(cat.startsWith('root:')?(w.relatedRoots||[]).includes(cat.slice(5)):w.category===cat));
   const getRec = w => progress[w.id]||null;
-  function ensureRec(w){if(!progress[w.id])progress[w.id]={firstSeenDate:dayKey(),read:modeModel(),recall:null};return progress[w.id];}
+  function ensureRec(w){if(!progress[w.id])progress[w.id]={firstSeenDate:dayKey(),read:null,recall:null};return progress[w.id];}
   function readMode(rec,dir){return rec&&rec[dir]?normalizeMode(rec[dir]):null;}
-  function recallUnlocked(rec){return !!(rec&&rec.read&&normalizeMode(rec.read).passedDates.length>=2);}
   function modeDue(rec,dir) {
-    if(!rec)return false;
-    if(dir==='recall'&&!recallUnlocked(rec))return false;
     const m=readMode(rec,dir);
-    if(!m)return dir==='recall';
-    return (!m.dueAt||m.dueAt<=Date.now()) && m.lastSuccessDate!==dayKey();
+    return !!m && (!m.dueAt||m.dueAt<=Date.now()) && !(m.lastSuccessDate===dayKey()&&m.lastGrade===2);
   }
   function statusOf(w){
     const r=getRec(w);if(!r)return 'new';
@@ -75,44 +83,45 @@
     if((a&&a.passedDates.length>=2)||(b&&b.passedDates.length>=1))return 'familiar';
     return 'learning';
   }
-  function dueCandidate(w){
-    const r=getRec(w);if(!r)return null;
-    const a=modeDue(r,'read'),b=modeDue(r,'recall');
-    if(!a&&!b)return null;
-    if(b&&(!a||!r.recall||Number(r.recall.dueAt)<=Number(r.read.dueAt)||Number(r.read.intervalDays)>=7))return {id:w.id,direction:'recall',isRetry:false};
-    return {id:w.id,direction:'read',isRetry:false};
+  function card(w,direction){return {id:w.id,direction,isRetry:false};}
+  function dueCards(category='all',dir=selectedDir(),kind=selectedKind()){
+    return WORDS.filter(w=>matches(w,category,kind)&&modeDue(getRec(w),dir)).map(w=>card(w,dir)).sort((a,b)=>Number(progress[a.id]?.[dir]?.dueAt||0)-Number(progress[b.id]?.[dir]?.dueAt||0));
   }
-  function dueCards(category='all'){
-    return WORDS.filter(w=>category==='all'||w.category===category).map(w=>dueCandidate(w)).filter(Boolean).sort((a,b)=>{
-      const x=progress[a.id]?.[a.direction]?.dueAt||0,y=progress[b.id]?.[b.direction]?.dueAt||0;return x-y;
-    });
-  }
-  function newCandidates(category='all'){
-    const words=WORDS.filter(w=>(category==='all'||w.category===category)&&!getRec(w));
-    if(category!=='all')return shuffled(words,dayKey()+category).sort((a,b)=>(Number(a.level)||2)-(Number(b.level)||2));
-    const basic=shuffled(words.filter(w=>(Number(w.level)||2)===1),dayKey()+'basic');
-    const work=shuffled(words.filter(w=>(Number(w.level)||2)>1&&w.category==='仕事・ビジネス'),dayKey()+'work');
-    const other=shuffled(words.filter(w=>(Number(w.level)||2)>1&&w.category!=='仕事・ビジネス'),dayKey()+'other');
-    const out=[];
-    while(basic.length||work.length||other.length){
-      for(let i=0;i<7;i++)if(basic.length)out.push(basic.shift());
-      for(let i=0;i<2;i++)if(work.length)out.push(work.shift());
-      if(other.length)out.push(other.shift());
-      if(!basic.length&&!work.length&&!other.length)break;
+  function allDueCards(){return ['read','recall'].flatMap(d=>['word','expression'].flatMap(k=>dueCards('all',d,k)));}
+  function rootsOf(c){return BY_ID.get(c.id)?.relatedRoots||[];}
+  function spread(list){
+    const pending=list.slice(),out=[],recent=[];
+    while(pending.length){
+      let i=pending.findIndex(c=>!rootsOf(c).some(r=>recent.includes(r)));
+      if(i<0)i=pending.findIndex(c=>!rootsOf(c).some(r=>rootsOf(out.at(-1)||{}).includes(r)));
+      if(i<0)i=0;
+      const c=pending.splice(i,1)[0];out.push(c);
+      recent.splice(0,recent.length,...out.slice(-3).flatMap(rootsOf));
     }
     return out;
   }
-  function introducedToday(){return Object.values(progress).filter(r=>r&&r.firstSeenDate===dayKey()).length;}
-  function newBudget(nDue){const recommended=nDue>24?0:nDue>12?5:RECOMMENDED_NEW;return Math.max(0,recommended-introducedToday());}
+  function newCandidates(category='all',dir=selectedDir(),kind=selectedKind()){
+    const words=WORDS.filter(w=>matches(w,category,kind)&&!readMode(getRec(w),dir));
+    const sorted=shuffled(words,dayKey()+'|'+dir+'|'+kind+'|'+category).sort((a,b)=>(Number(a.level)||2)-(Number(b.level)||2));
+    if(category!=='all'||kind==='expression')return sorted;
+    // Thematic blocks for new words, not a forced daily limit.
+    const groups=new Map();for(const w of sorted){if(!groups.has(w.category))groups.set(w.category,[]);groups.get(w.category).push(w);}
+    const out=[];while(groups.size){for(const [k,items] of groups){out.push(...items.splice(0,7));if(!items.length)groups.delete(k);}}return out;
+  }
+  function introducedToday(dir=selectedDir(),kind=selectedKind()){const first=new Map();for(const e of events){if(e.direction===dir&&!first.has(e.id))first.set(e.id,e.date);}return WORDS.filter(w=>kindOf(w)===kind&&first.get(w.id)===dayKey()).length;}
+  function newBudget(nDue,dir=selectedDir(),kind=selectedKind()){const recommended=nDue>24?0:nDue>12?5:RECOMMENDED_NEW;return Math.max(0,recommended-introducedToday(dir,kind));}
   function lessonModel(){return {passedDates:[],dueAt:0,intervalDays:0,streak:0,lastGrade:null,lastPracticeDate:'',lapses:0};}
   function migrateLessonEvents(){
-    if(Object.keys(lessonProgress).length)return;
-    const byCard=new Map();
-    for(const e of events){if(e.mode!=='lesson'||!e.id)continue;const ids=LESSONS.filter(l=>l.cards.some(c=>c.id===e.id));if(ids.length!==1)continue;
-      const key=ids[0].id+'::'+e.id;const old=byCard.get(key);if(!old||Number(e.timestamp)>Number(old.timestamp))byCard.set(key,e);
-    }
-    for(const [key,e] of byCard){const grade=Number(e.grade);const day=e.date||dayKey(e.timestamp);const date=new Date(day+'T12:00:00');date.setDate(date.getDate()+1);date.setHours(0,0,0,0);
-      lessonProgress[key]={...lessonModel(),lastGrade:grade,lastPracticeDate:day,passedDates:grade===2?[day]:[],streak:grade===2?1:0,intervalDays:1,dueAt:date.getTime(),lapses:grade===0?1:0};
+    // Older backups omit lessonProgress. Reconstruct missing entries conservatively from dated answers.
+    const known=new Map(LESSONS.flatMap(l=>l.cards.map(c=>[c.id,l.id+'::'+c.id])));
+    const byCard=new Map();for(const e of events){const key=known.get(e.id);if(e.direction!=='lesson'||!key||lessonProgress[key])continue;if(!byCard.has(key))byCard.set(key,[]);byCard.get(key).push(e);}
+    for(const [key,es] of byCard){
+      const dates=new Map();for(const e of es.sort((a,b)=>a.timestamp-b.timestamp)){const d=e.date||dayKey(e.timestamp);if(!dates.has(d))dates.set(d,[]);dates.get(d).push(e);}
+      const m=lessonModel(),stages=[1,3,7,14,30,60,120];
+      for(const [day,rows] of dates){const g=Number(rows.at(-1).grade);m.lastGrade=g;m.lastPracticeDate=day;m.lapses+=rows.filter(x=>Number(x.grade)===0).length;
+        if(g===2&&!rows.some(e=>Number(e.grade)!==2)){m.passedDates.push(day);m.streak++;m.intervalDays=stages[Math.min(m.streak-1,stages.length-1)];}else{m.streak=0;m.intervalDays=1;}
+        const d=new Date(day+'T12:00:00');d.setDate(d.getDate()+Math.max(1,m.intervalDays));d.setHours(0,0,0,0);m.dueAt=d.getTime();
+      }lessonProgress[key]=m;
     }
     if(byCard.size)saveJSON(LESSON_PROGRESS_KEY,lessonProgress);
   }
@@ -123,7 +132,7 @@
   function lessonDueItems(lessonId=null){return lessonCards().filter(c=>(!lessonId||c.lessonId===lessonId)&&lessonRecord(c.key)&&Number(lessonRecord(c.key).dueAt)<=Date.now());}
   function lessonDueCount(lessonId=null){return lessonDueItems(lessonId).length;}
   function overdueCount(){const midnight=new Date();midnight.setHours(0,0,0,0);const cutoff=midnight.getTime();
-    const vocab=dueCards().filter(c=>{const m=progress[c.id]?.[c.direction];return m&&Number(m.dueAt)<cutoff;}).length;
+    const vocab=allDueCards().filter(c=>{const m=progress[c.id]?.[c.direction];return m&&Number(m.dueAt)<cutoff;}).length;
     const lesson=lessonCards().filter(c=>{const m=lessonRecord(c.key);return m&&Number(m.dueAt)<cutoff;}).length;
     return vocab+lesson;
   }
@@ -260,8 +269,10 @@
 
   function saveSession(){saveJSON(SESSION_KEY,session?{session,queue,current,revealed,ts:Date.now()}:null);}
   function restoreSession(){const s=readJSON(SESSION_KEY,null);if(!s||!s.session||!Array.isArray(s.queue)||Date.now()-s.ts>16*3600*1000)return;
-    if((s.current&&!BY_ID.has(s.current.id))||s.queue.some(c=>!BY_ID.has(c.id)))return;
-    session=s.session;queue=s.queue;current=s.current;revealed=!!s.revealed;
+    const ss=s.session,cards=[...(s.current?[s.current]:[]),...s.queue];
+    if(ss.mode==='lesson'){const ids=new Set((LESSONS.find(l=>l.id===ss.lessonId)?.cards||[]).map(c=>c.id));if(!cards.every(c=>ids.has(c.id)))return;}
+    else if(!ss.direction||!ss.kind||!cards.every(c=>BY_ID.has(c.id)&&c.direction===ss.direction&&kindOf(BY_ID.get(c.id))===ss.kind))return;
+    session=ss;queue=s.queue;current=s.current;revealed=!!s.revealed;
   }
   restoreSession();
   function setPage(name){page=name;for(const n of ['home','study','dictionary','audio'])toggle('page-'+n,n!==name);
@@ -270,14 +281,19 @@
     if(name==='home')renderHome();if(name==='study')renderStudy();if(name==='dictionary')renderDictionary();if(name==='audio'&&window.refreshAudioLibrary)window.refreshAudioLibrary();
     window.scrollTo({top:0,behavior:'instant'});
   }
-  function getCycle(cat){if(!cycles[cat]||!Number(cycles[cat].round)||!Array.isArray(cycles[cat].seen))cycles[cat]={round:1,seen:[]};return cycles[cat];}
-  function getRemainingCycle(cat){const c=getCycle(cat),seen=new Set(c.seen);return WORDS.filter(w=>w.category===cat&&!seen.has(w.id));}
-  function weakCandidates(){const today=dayKey();return WORDS.filter(w=>{
-    const r=getRec(w);if(!r||statusOf(w)==='mastered')return false;
-    const m=readMode(r,'recall')||readMode(r,'read');
-    return m&&m.lastSuccessDate!==today&&(m.lastGrade!==2||m.lapses>0||(!m.dueAt||m.dueAt<=Date.now()));
-  }).sort((a,b)=>(progress[b.id]?.recall?.lapses||progress[b.id]?.read?.lapses||0)-(progress[a.id]?.recall?.lapses||progress[a.id]?.read?.lapses||0));}
-  function bestDirection(w){const r=getRec(w);return r&&recallUnlocked(r)?'recall':'read';}
+  function cycleKey(cat,dir=selectedDir(),kind=selectedKind()){return 'v06|'+dir+'|'+kind+'|'+cat;}
+  function getCycle(cat,dir=selectedDir(),kind=selectedKind()){
+    const key=cycleKey(cat,dir,kind);
+    if(!cycles[key]||!Array.isArray(cycles[key].seen)){
+      const legacy=cycles[cat];const legacyIds=new Set(legacy?.seen||[]);
+      const seen=[...new Set(events.filter(e=>e.mode==='category'&&e.direction===dir&&legacyIds.has(e.id)&&BY_ID.has(e.id)&&matches(BY_ID.get(e.id),cat,kind)).map(e=>e.id))];
+      cycles[key]={round:Math.max(1,Number(legacy?.round)||1),seen};
+    }return cycles[key];
+  }
+  function getRemainingCycle(cat,dir=selectedDir(),kind=selectedKind()){const c=getCycle(cat,dir,kind),seen=new Set(c.seen);return WORDS.filter(w=>matches(w,cat,kind)&&!seen.has(w.id));}
+  function weakCandidates(dir=selectedDir(),kind=selectedKind()){
+    return WORDS.filter(w=>kindOf(w)===kind&&getRec(w)).filter(w=>{const m=readMode(getRec(w),dir);return m&&!(m.lastSuccessDate===dayKey()&&m.lastGrade===2)&&(m.lastGrade!==2||m.lapses>0||(!m.dueAt||m.dueAt<=Date.now()));}).sort((a,b)=>(progress[b.id]?.[dir]?.lapses||0)-(progress[a.id]?.[dir]?.lapses||0));
+  }
   function startLessonSession(lessonId,onlyDue=false){
     const lesson=LESSONS.find(x=>x.id===lessonId)||LESSONS[0];
     if(!lesson)return;
@@ -285,25 +301,27 @@
     session={mode:'lesson',cat:lesson.id,label:lesson.title,lessonId:lesson.id,onlyDue,initialTotal:list.length,completed:0,attempts:{},grades:[0,0,0],startedAt:Date.now()};
     queue=list;current=queue.shift()||null;revealed=false;answerStartedAt=Date.now();snapshots=[];saveSession();setPage('study');
   }
-  function startSession(mode='today',cat='all',forceReset=true){
-    if(mode==='today'&&!forceReset&&session&&current){setPage('study');return;}
+  function startSession(mode='today',cat='all',forceReset=true,dir=selectedDir(),kind=selectedKind()){
+    if(mode==='today'&&!forceReset&&session&&current&&session.mode!=='lesson'&&session.direction===dir&&session.kind===kind){setPage('study');return;}
     let list=[];
-    const due=dueCards(cat);
+    const due=dueCards(cat,dir,kind);
     if(mode==='today'||mode==='review'){
-      list=due.slice(0,SESSION_REVIEW_MAX);
-      const n=mode==='today'?Math.min(newBudget(due.length),Math.max(0,SESSION_REVIEW_MAX-list.length)):0;
-      const fresh=newCandidates(cat).slice(0,n).map(w=>({id:w.id,direction:'read',isRetry:false}));
-      if(list.length){for(const w of fresh)list.splice(Math.min(list.length,3+3*fresh.indexOf(w)),0,w);}else list=fresh;
+      list=(kind==='expression'?spread(due):due).slice(0,SESSION_REVIEW_MAX);
+      const n=mode==='today'?Math.min(newBudget(due.length,dir,kind),Math.max(0,SESSION_REVIEW_MAX-list.length)):0;
+      const fresh=newCandidates(selectedCategory(),dir,kind).slice(0,n).map(w=>card(w,dir));
+      list.push(...fresh);
     } else if(mode==='new'){
-      list=newCandidates(cat).slice(0,NEW_BATCH_SIZE).map(w=>({id:w.id,direction:'read',isRetry:false}));
+      list=newCandidates(cat==='all'?selectedCategory():cat,dir,kind).slice(0,NEW_BATCH_SIZE).map(w=>card(w,dir));
     } else if(mode==='weak'){
-      list=weakCandidates().slice(0,35).map(w=>({id:w.id,direction:bestDirection(w),isRetry:false}));
+      list=weakCandidates(dir,kind).slice(0,35).map(w=>card(w,dir));
     } else if(mode==='category'){
-      const c=getCycle(cat);
-      list=shuffled(getRemainingCycle(cat),cat+'|'+c.round).slice(0,CATEGORY_SESSION_MAX).map(w=>({id:w.id,direction:bestDirection(w),isRetry:false}));
+      const c=getCycle(cat,dir,kind);let remain=getRemainingCycle(cat,dir,kind);
+      if(!remain.length){c.round++;c.seen=[];remain=getRemainingCycle(cat,dir,kind);}
+      list=shuffled(remain,cat+'|'+c.round+'|'+dir+'|'+kind).slice(0,CATEGORY_SESSION_MAX).map(w=>card(w,dir));
     }
-    const label=mode==='today'?'今日の学習':mode==='review'?'期限が来た復習':mode==='new'?'新しい単語':mode==='weak'?'苦手語彙':cat;
-    session={mode,cat,label,initialTotal:list.length,completed:0,attempts:{},grades:[0,0,0],startedAt:Date.now()};
+    if(kind==='expression'&&!cat.startsWith('root:'))list=spread(list);
+    const label=(mode==='today'?'今日の学習':mode==='review'?'期限が来た復習':mode==='new'?'新しい語彙':mode==='weak'?'苦手語彙':cat.startsWith('root:')?cat.slice(5)+' の関連表現':cat)+' · '+dirLabel(dir);
+    session={mode,cat,direction:dir,kind,cycleKey:cycleKey(cat,dir,kind),label,initialTotal:list.length,completed:0,attempts:{},grades:[0,0,0],startedAt:Date.now()};
     queue=list;current=queue.shift()||null;revealed=false;answerStartedAt=Date.now();snapshots=[];saveSession();setPage('study');
   }
   function showAnswer(){if(!current||revealed)return;revealed=true;renderStudy();saveSession();}
@@ -312,22 +330,18 @@
     const w=BY_ID.get(card.id),rec=ensureRec(w),today=dayKey();
     const m=normalizeMode(rec[card.direction]);
     let extraRepeat=false;
-    const oldPass=m.passedDates.length;
+    const oldDue=Number(m.dueAt)||0;
     if(grade===2){
-      if(!isRetry&&m.failedDate!==today&&!m.passedDates.includes(today)){
+      if(!isRetry&&m.failedDate!==today&&!m.passedDates.includes(today)&&oldDue<=Date.now()){
         m.passedDates.push(today);m.streak++;
         const stages=[1,3,7,14,30,60,120];
         const base=stages[Math.min(m.streak-1,stages.length-1)];
         m.intervalDays=Math.max(1,Math.round(base*Math.max(.8,Math.min(1.25,(m.ease||2.3)/2.3))));
       }else if(!m.intervalDays)m.intervalDays=1;
+      const futureDue=Number(m.dueAt)||0;
       m.lastSuccessDate=today;
-      m.dueAt=nextDay(Math.max(1,m.intervalDays));
+      m.dueAt=futureDue>Date.now()?futureDue:nextDay(Math.max(1,m.intervalDays));
       m.ease=Math.min(2.7,(m.ease||2.3)+.04);
-      if(!isRetry&&oldPass===0&&session.mode!=='category')extraRepeat=true;
-      if(card.direction==='recall'&&rec.read&&rec.read.dueAt<=Date.now()){
-        // Production recall implies recognition: prevent same-word double review immediately.
-        rec.read.dueAt=nextDay(Math.max(3,Number(rec.read.intervalDays)||3));
-      }
     }else{
       m.streak=0;m.intervalDays=1;m.dueAt=nextDay(1);m.failedDate=today;
       if(grade===0){m.lapses++;m.ease=Math.max(1.65,(m.ease||2.3)-.21);}
@@ -350,10 +364,10 @@
       current=queue.shift()||null;revealed=false;answerStartedAt=Date.now();persist();saveSession();renderStudy();return;
     }
     const w=BY_ID.get(card.id);
-    snapshots.push({card:copy(card),oldRec:progress[w.id]?copy(progress[w.id]):null,oldCycles:session.mode==='category'?copy(getCycle(session.cat)):null,queue:copy(queue),prevSession:copy(session),eventLength:events.length});
+    snapshots.push({card:copy(card),oldRec:progress[w.id]?copy(progress[w.id]):null,oldCycles:session.mode==='category'?copy(getCycle(session.cat,session.direction,session.kind)):null,queue:copy(queue),prevSession:copy(session),eventLength:events.length});
     if(snapshots.length>15)snapshots.shift();
     const needRepeat=markGrade(card,score,!!card.isRetry);
-    if(session.mode==='category'&&!card.isRetry){const c=getCycle(session.cat);if(!c.seen.includes(card.id))c.seen.push(card.id);}
+    if(session.mode==='category'&&!card.isRetry){const c=getCycle(session.cat,session.direction,session.kind);if(!c.seen.includes(card.id))c.seen.push(card.id);}
     events.push({id:card.id,date:dayKey(),timestamp:Date.now(),grade:score,direction:card.direction,seconds:estimateTime(),mode:session.mode});
     if(events.length>MAX_EVENT_LOG)events=events.slice(-MAX_EVENT_LOG);
     session.completed++;session.grades[score]++;session.attempts[card.id]=(session.attempts[card.id]||0)+1;
@@ -367,22 +381,22 @@
     if(session.mode==='lesson'){const key=session.lessonId+'::'+s.card.id;if(s.oldLessonRec)lessonProgress[key]=s.oldLessonRec;else delete lessonProgress[key];events=events.slice(0,s.eventLength);queue=s.queue;current=s.card;session=s.prevSession;revealed=true;answerStartedAt=Date.now();persist();saveSession();renderStudy();return;}
     const id=s.card.id;
     if(s.oldRec)progress[id]=s.oldRec;else delete progress[id];
-    if(s.oldCycles)cycles[session.cat]=s.oldCycles;
+    if(s.oldCycles)cycles[session.cycleKey]=s.oldCycles;
     events=events.slice(0,s.eventLength);queue=s.queue;current=s.card;session=s.prevSession;revealed=true;answerStartedAt=Date.now();persist();saveSession();renderStudy();
   }
-  function renderHome(){const c=counts(),due=dueCards().length,lessonDue=lessonDueCount();
-    setStat('statMastered',c.mastered,` / ${WORDS.length}語`);setStat('statDue',due,'語');setStat('statLearning',c.learning+c.familiar,'語');
-    setText('dueVocabCount',`${due}語`);setText('dueLessonCount',`${lessonDue}問`);setText('overdueCount',`${overdueCount()}件`);
-    setText('nextDue',due+lessonDue?'今すぐ復習できます':`次回の復習予定：${nextDueDate()}`);
+  function renderHome(){const c=counts(),due=dueCards().length,lessonDue=lessonDueCount(),allDue=allDueCards().length;
+    setStat('statMastered',c.mastered,` / ${WORDS.length}語`);setStat('statDue',allDue,'方向別カード');setStat('statLearning',c.learning+c.familiar,'語');
+    setText('dueVocabCount',`${allDue}件`);setText('directionDue',`単語：葡→日 ${dueCards('all','read','word').length}／日→葡 ${dueCards('all','recall','word').length}　｜　表現：葡→日 ${dueCards('all','read','expression').length}／日→葡 ${dueCards('all','recall','expression').length}`);setText('dueLessonCount',`${lessonDue}問`);setText('overdueCount',`${overdueCount()}件`);
+    setText('nextDue',allDue+lessonDue?'今すぐ復習できます':`次回の復習予定：${nextDueDate()}`);
     $('startReview').disabled=!due;
-    $('startReview').textContent=due?`語彙の復習を始める（${due}語待ち） →`:'語彙の復習は完了';
+    $('startReview').textContent=due?`語彙の復習を始める（${due}語待ち） →`:'選択中の種類・方向の復習は完了';
     const week=lastWeek();const n=week.reduce((a,b)=>a+b.count,0),minutes=Math.floor(week.reduce((a,b)=>a+b.seconds,0)/60);
     setStat('statWeek',n,`問 / ${minutes}分`);setText('streakBadge',`${getStreak()}日継続`);setText('totalWords',`全${WORDS.length}語`);
     for(const key of ['mastered','familiar','learning','new'])setText('count'+key[0].toUpperCase()+key.slice(1),c[key]);
     for(const key of ['mastered','familiar','learning'])$('bar'+key[0].toUpperCase()+key.slice(1)).style.width=(WORDS.length?100*c[key]/WORDS.length:0)+'%';
     const budget=newBudget(due);
-    setText('planSummary',`語彙復習 ${due}語・授業復習 ${lessonDue}問。新規は今日あと${budget}語程度を推奨（上限なし）。`);
-    setText('startToday',session&&current?'学習を続ける →':'今日の学習を始める →');
+    setText('planSummary',`${kindLabel(selectedKind())} ${dirLabel(selectedDir())}：復習 ${due}問。新規はあと${budget}問程度を推奨（上限なし）。授業復習 ${lessonDue}問。`);
+    setText('startToday',session&&current&&session.direction===selectedDir()&&session.kind===selectedKind()?'学習を続ける →':'今日の学習を始める →');
     const lessonId=$('lessonSelect')?.value;
     const lesson=LESSONS.find(x=>x.id===lessonId)||LESSONS[0];
     setText('lessonTitle','授業復習');
@@ -395,15 +409,28 @@
   }
   function lastWeek(){const a=[];const cur=new Date();cur.setHours(12,0,0,0);for(let i=6;i>=0;i--){const d=new Date(cur);d.setDate(cur.getDate()-i);const key=dayKey(d.getTime()),es=events.filter(e=>e.date===key);a.push({key,short:`${d.getMonth()+1}/${d.getDate()}`,count:es.length,seconds:es.reduce((s,e)=>s+(Number(e.seconds)||0),0)});}return a;}
   function renderWeek(items){const box=$('weekGrid');box.replaceChildren();const today=dayKey();for(const item of items){const d=el('div','day-cell'+(today===item.key?' today':''));d.append(el('span','day-label',item.short),el('strong','day-count',item.count+'問'),el('span','day-time',Math.floor(item.seconds/60)+'分'));box.append(d);}}
-  function renderCategories(){const wrap=$('categoryGrid');wrap.replaceChildren();const cat={};for(const w of WORDS)cat[w.category]=(cat[w.category]||0)+1;
+  function renderCategories(){const wrap=$('categoryGrid');wrap.replaceChildren();const cat={};for(const w of WORDS.filter(w=>kindOf(w)===selectedKind()))cat[w.category]=(cat[w.category]||0)+1;
     for(const [name,n] of Object.entries(cat)){
-      const button=el('button','category');button.type='button';const cycle=getCycle(name);const done=Math.min(n,cycle.seen.length);
-      const display=name==='IT・テクノロジー'?'IT・技術':name;
-      button.append(el('span','',`${CAT_ICON[name]||'•'}  ${display}`),el('small','',`${done}/${n}語`));
-      button.title=`${cycle.round}周目 ・ ${n-done}語残り`;
-      button.addEventListener('click',()=>startSession('category',name));wrap.append(button);
+      const button=el('button','category');button.type='button';const cycle=getCycle(name),done=cycle.seen.filter(id=>BY_ID.has(id)&&matches(BY_ID.get(id),name,selectedKind())).length;
+      button.append(el('span','',`${CAT_ICON[name]||'•'}  ${name}`),el('small','',`${done}/${n}問`));
+      button.title=`${dirLabel(selectedDir())} · ${cycle.round}周目`;button.addEventListener('click',()=>startSession('category',name));wrap.append(button);
     }
-    const select=$('dictCategory');if(select.options.length===1)for(const catName of Object.keys(cat)){const option=document.createElement('option');option.value=catName;option.textContent=catName;select.append(option);}
+    const roots=new Map();for(const w of WORDS.filter(w=>kindOf(w)==='expression'))for(const root of w.relatedRoots||[]){roots.set(root,(roots.get(root)||0)+1);}
+    const group=$('relatedGrid');group.replaceChildren();toggle('relatedPanel',selectedKind()!=='expression');
+    for(const [r,n] of [...roots].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'))){const btn=el('button','category');btn.type='button';const cycle=getCycle('root:'+r,selectedDir(),'expression');btn.append(el('span','',r),el('small','',`${cycle.seen.length}/${n}問`));btn.onclick=()=>startSession('category','root:'+r,true,selectedDir(),'expression');group.append(btn);}
+    const select=$('dictCategory');if(select.options.length===1)for(const catName of [...new Set(WORDS.map(w=>w.category))]){const option=el('option','',catName);option.value=catName;select.append(option);}
+    const sc=$('newCategory');sc.replaceChildren();const all=el('option','','分野自動選択');all.value='all';sc.append(all);for(const name of Object.keys(cat)){const o=el('option','',name);o.value=name;sc.append(o);}sc.value=Object.keys(cat).includes(selectedCategory())?selectedCategory():'all';if(sc.value==='all')prefs.newCategory='all';
+  }
+  function appendLexicalNotes(container,w){
+    container.replaceChildren();
+    if(w.components?.length){const h=el('h4','','構成語の意味');container.append(h);const table=el('dl','component-list');for(const item of w.components){table.append(el('dt','',item.pt),el('dd','',item.ja));}container.append(table);container.append(el('p','core-note',w.core));}
+    if(w.extraExamples?.length){const box=el('div','extra-examples');box.append(el('h4','','別の意味・用法の例文'));for(const e of w.extraExamples){box.append(el('p','example-pt',e.pt),el('p','example-ja',e.ja));}container.append(box);}
+    if(w.comparison?.length){const det=el('details','lex-details');det.append(el('summary','','類義語・使い分け'));for(const note of w.comparison){const group=el('div','compare-group');for(const term of note.split(' ／ ')){group.append(el('p','',term));}det.append(group);}container.append(det);}
+    const det=el('details','lex-details');det.append(el('summary','','語源・コアイメージ'));
+    if(!w.components?.length)det.append(el('h4','','コアイメージ'),el('p','core-note',w.core||'意味と例文から用法を確認。'));
+    det.append(el('h4','','語源・語形成'),el('p','',w.origin||'未確認'),el('small','muted',w.originStatus||'未確認'));
+    if(w.originSource){const link=el('a','dict-source','参照辞書（オンライン）');link.href=w.originSource;link.target='_blank';link.rel='noopener noreferrer';const p=el('p');p.append(link);det.append(p);}
+    det.append(el('p','muted',w.meaningReview||''));container.append(det);
   }
   function renderStudy(){if(page!=='study')return;
     if(!session){toggle('studyCard',true);toggle('actionDock',true);toggle('studyFinished',false);setText('finishTitle','まだ学習を開始していません');setText('finishSummary','ホームの「今日の学習を始める」を押してください。');toggle('finishMore',true);return;}
@@ -414,9 +441,9 @@
       let msg=total?`${total}回学習 ・ 覚えた ${c[2]}回 / あやふや ${c[1]}回 / 知らない ${c[0]}回`:'現在の条件で出題できる語彙がありません。';
       let title='今回の学習は完了です';toggle('finishMore',session.mode==='lesson');
       if(session.mode==='lesson'){msg+='\n授業復習を完了しました。回答に応じて翌日以降の復習予定を設定しました。';}
-      else if(session.mode!=='category'){const left=dueCards().length;setText('finishMore',left?'残りの復習を続ける':'新しい単語をさらに学ぶ');}
+      else if(session.mode!=='category'){const left=dueCards('all',session.direction,session.kind).length;setText('finishMore',session.mode==='new'?'新規学習をさらに続ける':left?'残りの復習を続ける':'新しい語彙をさらに学ぶ');toggle('finishMore',!(session.mode!=='new'&&left)&&!newCandidates(selectedCategory(),session.direction,session.kind).length);}
       else if(session.mode==='category'){
-        const cycle=getCycle(session.cat),left=getRemainingCycle(session.cat).length;
+        const cycle=getCycle(session.cat,session.direction,session.kind),left=getRemainingCycle(session.cat,session.direction,session.kind).length;
         if(left===0){title=`${session.cat}：${cycle.round}周目を完了！`;msg+=`\nこのカテゴリの全${cycle.seen.length}語を一巡しました。次の周回を手動で始められます。`;setText('finishMore','次の周回へ');}
         else{msg+=`\n残り ${left}語でこのカテゴリを一巡します。`;setText('finishMore','同じカテゴリを続ける');}
         toggle('finishMore',false);
@@ -430,13 +457,13 @@
       setText('studyCategory','授業復習'+(current.isRetry?' · もう一度':''));
       setText('studyDirection',item.type==='fill'?'穴埋め':'翻訳');
       setText('studyInstruction',item.instruction||'答えてください');
-      setText('studyPrompt',item.prompt);
+      setText('studyPrompt',item.prompt);toggle('promptContext',true);
       setText('answerMain',item.answer);
       setText('answerMeta','');
       const add=$('answerAdditional');add.replaceChildren();
       if(item.note)add.append(el('span','',item.note));
       toggle('answerAdditional',!add.childElementCount);
-      toggle('answerCollocations',true);toggle('answerConjugations',true);toggle('answerExample',true);
+      toggle('answerCollocations',true);toggle('answerConjugations',true);toggle('answerExample',true);toggle('lexicalNotes',true);
       setText('answerSource',`出典：${lesson?.source||lesson?.title||'授業資料'}`);
       toggle('studyAnswer',!revealed);toggle('revealBtn',revealed);toggle('ratingButtons',!revealed);
       $('sayWord').disabled=!revealed;
@@ -453,18 +480,21 @@
     setText('studyCategory',w.category+(current.isRetry?' · もう一度':''));
     setText('studyDirection',recall?'日 → 葡':'葡 → 日');
     setText('studyInstruction',recall?'ポルトガル語を思い出してください':'日本語の意味を思い出してください');
-    setText('studyPrompt',recall?w.meanings.join('、'):w.pt);
+    const ambiguous=recall&&WORDS.some(other=>other.id!==w.id&&(other.promptMeanings||other.meanings).some(m=>(w.promptMeanings||w.meanings).includes(m)));
+    setText('promptContext',ambiguous?`文脈：${w.exampleJa}（${w.category}）`:'');toggle('promptContext',!ambiguous);
+    setText('studyPrompt',recall?(w.promptMeanings||w.meanings).join('、'):w.pt);
     setText('answerMain',recall?w.pt:w.meanings.join('、'));
     setText('answerMeta',genderText(w));
     const add=$('answerAdditional');add.replaceChildren();
+    if(recall){const additional=w.meanings.filter(x=>!(w.promptMeanings||w.meanings).includes(x));if(additional.length)add.append(el('p','','その他の主な意味：'+additional.join('、')));}
     if(w.pos==='noun'&&w.pluralOnly)add.append(el('span','',`通常は複数形で使う名詞です。`));
     toggle('answerAdditional',!add.childElementCount);
     const coll=$('collocationList');coll.replaceChildren();for(const text of (w.collocations||[]).filter(x=>!x.startsWith('現在形：')).slice(0,5))coll.append(el('span','chip',text));
     toggle('answerCollocations',!coll.childElementCount);
     toggle('answerConjugations',!renderConjugation($('conjugationBody'),w));
     const conjDetails=$('answerConjugations').querySelector('details');if(conjDetails)conjDetails.open=false;
-    setText('examplePt',w.examplePt||'');setText('exampleJa',w.exampleJa||'');toggle('answerExample',!w.examplePt);
-    setText('answerSource',sourceOf(w)?'出典：'+sourceOf(w):'');
+    setText('examplePt',w.examplePt||'');setText('exampleJa',w.exampleJa||'');toggle('answerExample',!w.examplePt);appendLexicalNotes($('lexicalNotes'),w);toggle('lexicalNotes',false);
+    setText('answerSource',(sourceOf(w)?'教材分類・出典：'+sourceOf(w)+'。':'')+(w.exampleSource||''));
     toggle('studyAnswer',!revealed);toggle('revealBtn',revealed);toggle('ratingButtons',!revealed);
     $('sayWord').disabled=!revealed&&recall;
     $('sayWord').title=(!revealed&&recall)?'答えを表示すると再生できます':'ポルトガル語の発音';
@@ -474,16 +504,13 @@
     setText('studyCounter',`${done+1} / ${done+remain}`);
     $('studyProgressFill').style.width=(100*done/Math.max(1,done+remain))+'%';
   }
-  function continueCategory(){if(!session)return;if(session.mode!=='category'){startSession(dueCards().length?'review':'new');return;}const cat=session.cat;
-    if(!getRemainingCycle(cat).length){const c=getCycle(cat);c.round++;c.seen=[];persist();}
-    startSession('category',cat);
-  }
+  function continueCategory(){if(!session)return;const {mode,cat,direction,kind}=session;if(mode!=='category'){startSession(mode==='new'?'new':dueCards('all',direction,kind).length?'review':'new','all',true,direction,kind);return;}startSession('category',cat,true,direction,kind);}
   function say(pt){if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){alert('このブラウザでは読み上げを利用できません。');return;}
     try{window.speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(pt);msg.lang='pt-BR';msg.rate=.88;window.speechSynthesis.speak(msg);}catch(e){alert('読み上げを開始できませんでした。');}
   }
   function renderDictionary(){if(page!=='dictionary')return;
-    const query=$('dictSearch').value.trim().toLocaleLowerCase('pt-BR');const cat=$('dictCategory').value,stage=$('dictStage').value;
-    const results=WORDS.filter(w=>(cat==='all'||w.category===cat)&&(stage==='all'||statusOf(w)===stage)&&(!query||[w.pt,...w.meanings,...(w.collocations||[])].join(' ').toLocaleLowerCase('pt-BR').includes(query)));
+    const query=$('dictSearch').value.trim().toLocaleLowerCase('pt-BR');const cat=$('dictCategory').value,stage=$('dictStage').value,kind=$('dictKind').value;
+    const results=WORDS.filter(w=>(kind==='all'||kindOf(w)===kind)&&(cat==='all'||w.category===cat)&&(stage==='all'||statusOf(w)===stage)&&(!query||[w.pt,...w.meanings,...(w.collocations||[])].join(' ').toLocaleLowerCase('pt-BR').includes(query)));
     results.sort((a,b)=>a.pt.localeCompare(b.pt,'pt-BR'));
     setText('dictCount',`${results.length}語（全${WORDS.length}語）`);const wrap=$('dictResults');wrap.replaceChildren();
     for(const w of results.slice(0,dictShown)){
@@ -497,11 +524,12 @@
     if(w.collocations?.length){body.append(el('h3','detail-title','よく使う形・関連表現'));const chips=el('div','chips');for(const x of w.collocations.slice(0,10))chips.append(el('span','chip',x));body.append(chips);}
     if(w.pos==='verb'){const wrap=el('div');if(renderConjugation(wrap,w)){body.append(el('h3','detail-title','活用（eu / você / nós / eles）'));body.append(wrap);}}
     if(w.examplePt){body.append(el('h3','detail-title','例文'),el('p','example-pt',w.examplePt),el('p','example-ja',w.exampleJa||''));}
-    body.append(el('p','answer-source',sourceOf(w)?'出典：'+sourceOf(w):''));
+    const notes=el('div','lexical-notes');appendLexicalNotes(notes,w);body.append(notes);
+    body.append(el('p','answer-source',sourceOf(w)?'教材分類・出典：'+sourceOf(w):''));
     const snd=el('button','primary-btn','🔊 発音を聞く');snd.addEventListener('click',()=>say(w.pt));body.append(snd);
     if(!dlg.open)dlg.showModal();
   }
-  function exportProgress(){const data={app:'meu-vocabulario',schema:2,exportedAt:new Date().toISOString(),progress,events,cycles};
+  function exportProgress(){const data={app:'meu-vocabulario',schema:2,exportedAt:new Date().toISOString(),progress,events,cycles,lessonProgress};
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`meu-vocabulario-backup-${dayKey()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   async function importProgress(file){if(!file)return;
@@ -509,7 +537,7 @@
       if(content.app!=='meu-vocabulario'||content.schema!==2||!content.progress||!Array.isArray(content.events)||!content.cycles)throw Error('このアプリのバックアップではありません。');
       if(!confirm('現在の学習履歴をバックアップファイルの内容で置き換えます。よろしいですか？'))return;
       const valid={};for(const [id,r] of Object.entries(content.progress))if(BY_ID.has(id)&&r&&typeof r==='object')valid[id]=r;
-      progress=valid;events=content.events.slice(-MAX_EVENT_LOG);cycles=content.cycles;session=null;current=null;queue=[];snapshots=[];persist();saveSession();renderHome();setText('importStatus','学習履歴を復元しました。');
+      progress=valid;events=content.events.slice(-MAX_EVENT_LOG);cycles=content.cycles;lessonProgress=content.lessonProgress&&typeof content.lessonProgress==='object'&&!Array.isArray(content.lessonProgress)?content.lessonProgress:{};migrateLessonEvents();session=null;current=null;queue=[];snapshots=[];persist();saveSession();renderHome();setText('importStatus','学習履歴を復元しました。');
     }catch(e){setText('importStatus','読み込みできませんでした：'+e.message);}finally{$('importFile').value='';}
   }
   function init(){
@@ -518,6 +546,10 @@
     document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{
       if(b.dataset.page==='study'&&!session)startSession('today');else setPage(b.dataset.page);
     }));
+    $('studyDirectionSelect').value=selectedDir();$('studyKindSelect').value=selectedKind();
+    $('studyDirectionSelect').addEventListener('change',()=>{prefs.direction=normDir($('studyDirectionSelect').value);saveJSON(PREF_KEY,prefs);renderHome();});
+    $('studyKindSelect').addEventListener('change',()=>{prefs.kind=normKind($('studyKindSelect').value);prefs.newCategory='all';saveJSON(PREF_KEY,prefs);renderHome();});
+    $('newCategory').addEventListener('change',()=>{prefs.newCategory=$('newCategory').value;saveJSON(PREF_KEY,prefs);});
     $('startToday').addEventListener('click',()=>startSession('today','all',false));
     $('startNew').addEventListener('click',()=>startSession('new'));
     $('startReview').addEventListener('click',()=>startSession('review'));
@@ -537,7 +569,7 @@
     $('previousBtn').addEventListener('click',undo);
     $('sayWord').addEventListener('click',()=>{if(!current)return;if(session?.mode==='lesson'){if(!revealed)return;const item=LESSONS.find(l=>l.id===session.lessonId)?.cards.find(c=>c.id===current.id);if(item)say(item.answer);return;}const w=BY_ID.get(current.id);if(w&&(!(!revealed&&current.direction==='recall')))say(w.pt);});
     document.querySelectorAll('[data-grade]').forEach(b=>b.addEventListener('click',()=>gradeCard(Number(b.dataset.grade))));
-    for(const key of ['dictSearch','dictCategory','dictStage'])$(key).addEventListener(key==='dictSearch'?'input':'change',()=>{dictShown=60;renderDictionary();});
+    for(const key of ['dictSearch','dictCategory','dictStage','dictKind'])$(key).addEventListener(key==='dictSearch'?'input':'change',()=>{dictShown=60;renderDictionary();});
     $('dictMore').addEventListener('click',()=>{dictShown+=60;renderDictionary();});
     $('detailClose').addEventListener('click',()=>$('detailDialog').close());
     $('detailDialog').addEventListener('click',e=>{if(e.target===$('detailDialog'))$('detailDialog').close();});
