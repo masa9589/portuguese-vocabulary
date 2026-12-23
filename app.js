@@ -297,11 +297,13 @@
   function startLessonSession(lessonId,onlyDue=false){
     const lesson=LESSONS.find(x=>x.id===lessonId)||LESSONS[0];
     if(!lesson)return;
-    const list=lesson.cards.filter(card=>!onlyDue||lessonDueItems(lesson.id).some(x=>x.cardId===card.id)).map(card=>({id:card.id,direction:'lesson',isRetry:false}));
+    const dueIds=new Set(onlyDue?lessonDueItems(lesson.id).map(x=>x.cardId):[]);const list=lesson.cards.filter(card=>!onlyDue||dueIds.has(card.id)).map(card=>({id:card.id,direction:'lesson',isRetry:false}));if(lesson.id.startsWith('grammar-')&&!onlyDue)list.sort((a,b)=>Number(!!lessonRecord(lesson.id+'::'+a.id))-Number(!!lessonRecord(lesson.id+'::'+b.id)));
     session={mode:'lesson',cat:lesson.id,label:lesson.title,lessonId:lesson.id,onlyDue,initialTotal:list.length,completed:0,attempts:{},grades:[0,0,0],startedAt:Date.now()};
     queue=list;current=queue.shift()||null;revealed=false;answerStartedAt=Date.now();snapshots=[];saveSession();setPage('study');
   }
   function startSession(mode='today',cat='all',forceReset=true,dir=selectedDir(),kind=selectedKind()){
+    if(mode==='today'&&!forceReset&&session?.mode==='today'&&current){setPage('study');return;}
+    if(mode==='today'){const due=allDueCards().filter(c=>kindOf(BY_ID.get(c.id))===kind);const bridge=WORDS.filter(w=>kindOf(w)===kind&&progress[w.id]?.read?.lastGrade===2&&!progress[w.id]?.recall).map(w=>card(w,'recall'));const fresh=newCandidates(selectedCategory(),'read',kind).slice(0,12).map(w=>card(w,'read'));const r=[...due.filter(c=>c.direction==='recall'),...bridge],p=[...due.filter(c=>c.direction==='read'),...fresh],list=[];while((r.length||p.length)&&list.length<38){const next=(list.length%2?r.shift()||p.shift():p.shift()||r.shift());if(next&&!list.some(c=>c.id===next.id&&c.direction===next.direction))list.push(next);}session={mode:'today',cat:'all',direction:dir,kind,label:'今日の学習 · 両方向',initialTotal:list.length,completed:0,attempts:{},grades:[0,0,0],startedAt:Date.now()};queue=spread(list);current=queue.shift()||null;revealed=false;answerStartedAt=Date.now();snapshots=[];saveSession();setPage('study');return;}
     if(mode==='today'&&!forceReset&&session&&current&&session.mode!=='lesson'&&session.direction===dir&&session.kind===kind){setPage('study');return;}
     let list=[];
     const due=dueCards(cat,dir,kind);
@@ -366,7 +368,7 @@
     const w=BY_ID.get(card.id);
     snapshots.push({card:copy(card),oldRec:progress[w.id]?copy(progress[w.id]):null,oldCycles:session.mode==='category'?copy(getCycle(session.cat,session.direction,session.kind)):null,queue:copy(queue),prevSession:copy(session),eventLength:events.length});
     if(snapshots.length>15)snapshots.shift();
-    const needRepeat=markGrade(card,score,!!card.isRetry);
+    const needRepeat=markGrade(card,score,!!card.isRetry);if(session.mode==='today'&&card.direction==='read'&&score===2&&!progress[w.id].recall&&!queue.some(c=>c.id===w.id&&c.direction==='recall'))queue.splice(Math.min(5,queue.length),0,{id:w.id,direction:'recall',isRetry:false});
     if(session.mode==='category'&&!card.isRetry){const c=getCycle(session.cat,session.direction,session.kind);if(!c.seen.includes(card.id))c.seen.push(card.id);}
     events.push({id:card.id,date:dayKey(),timestamp:Date.now(),grade:score,direction:card.direction,seconds:estimateTime(),mode:session.mode});
     if(events.length>MAX_EVENT_LOG)events=events.slice(-MAX_EVENT_LOG);
@@ -395,7 +397,7 @@
     for(const key of ['mastered','familiar','learning','new'])setText('count'+key[0].toUpperCase()+key.slice(1),c[key]);
     for(const key of ['mastered','familiar','learning'])$('bar'+key[0].toUpperCase()+key.slice(1)).style.width=(WORDS.length?100*c[key]/WORDS.length:0)+'%';
     const budget=newBudget(due);
-    setText('planSummary',`${kindLabel(selectedKind())} ${dirLabel(selectedDir())}：復習 ${due}問。新規はあと${budget}問程度を推奨（上限なし）。授業復習 ${lessonDue}問。`);
+    setText('planSummary',`今日の学習は葡→日・日→葡を自動選択。復習 ${allDue}問、授業復習 ${lessonDue}問。学習上限なし。`);
     setText('startToday',session&&current&&session.direction===selectedDir()&&session.kind===selectedKind()?'学習を続ける →':'今日の学習を始める →');
     const lessonId=$('lessonSelect')?.value;
     const lesson=LESSONS.find(x=>x.id===lessonId)||LESSONS[0];
@@ -441,7 +443,7 @@
       let msg=total?`${total}回学習 ・ 覚えた ${c[2]}回 / あやふや ${c[1]}回 / 知らない ${c[0]}回`:'現在の条件で出題できる語彙がありません。';
       let title='今回の学習は完了です';toggle('finishMore',session.mode==='lesson');
       if(session.mode==='lesson'){msg+='\n授業復習を完了しました。回答に応じて翌日以降の復習予定を設定しました。';}
-      else if(session.mode!=='category'){const left=dueCards('all',session.direction,session.kind).length;setText('finishMore',session.mode==='new'?'新規学習をさらに続ける':left?'残りの復習を続ける':'新しい語彙をさらに学ぶ');toggle('finishMore',!(session.mode!=='new'&&left)&&!newCandidates(selectedCategory(),session.direction,session.kind).length);}
+      else if(session.mode==='today'){setText('finishMore','さらに学習する');toggle('finishMore',false);}else if(session.mode!=='category'){const left=dueCards('all',session.direction,session.kind).length;setText('finishMore',session.mode==='new'?'新規学習をさらに続ける':left?'残りの復習を続ける':'新しい語彙をさらに学ぶ');toggle('finishMore',!(session.mode!=='new'&&left)&&!newCandidates(selectedCategory(),session.direction,session.kind).length);}
       else if(session.mode==='category'){
         const cycle=getCycle(session.cat,session.direction,session.kind),left=getRemainingCycle(session.cat,session.direction,session.kind).length;
         if(left===0){title=`${session.cat}：${cycle.round}周目を完了！`;msg+=`\nこのカテゴリの全${cycle.seen.length}語を一巡しました。次の周回を手動で始められます。`;setText('finishMore','次の周回へ');}
@@ -504,9 +506,9 @@
     setText('studyCounter',`${done+1} / ${done+remain}`);
     $('studyProgressFill').style.width=(100*done/Math.max(1,done+remain))+'%';
   }
-  function continueCategory(){if(!session)return;const {mode,cat,direction,kind}=session;if(mode!=='category'){startSession(mode==='new'?'new':dueCards('all',direction,kind).length?'review':'new','all',true,direction,kind);return;}startSession('category',cat,true,direction,kind);}
+  function continueCategory(){if(!session)return;const {mode,cat,direction,kind}=session;if(mode==='today'){startSession('today');return;}if(mode!=='category'){startSession(mode==='new'?'new':dueCards('all',direction,kind).length?'review':'new','all',true,direction,kind);return;}startSession('category',cat,true,direction,kind);}
   function say(pt){if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){alert('このブラウザでは読み上げを利用できません。');return;}
-    try{window.speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(pt);msg.lang='pt-BR';msg.rate=.88;window.speechSynthesis.speak(msg);}catch(e){alert('読み上げを開始できませんでした。');}
+    try{window.speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(pt);msg.lang='pt-BR';const voices=speechSynthesis.getVoices().filter(v=>v.lang.toLowerCase().replace('_','-')==='pt-br');msg.voice=voices.find(v=>/natural|premium|enhanced|google/i.test(v.name))||voices[0]||null;msg.rate=.88;window.speechSynthesis.speak(msg);}catch(e){alert('読み上げを開始できませんでした。');}
   }
   function renderDictionary(){if(page!=='dictionary')return;
     const query=$('dictSearch').value.trim().toLocaleLowerCase('pt-BR');const cat=$('dictCategory').value,stage=$('dictStage').value,kind=$('dictKind').value;
@@ -550,7 +552,9 @@
     $('studyDirectionSelect').addEventListener('change',()=>{prefs.direction=normDir($('studyDirectionSelect').value);saveJSON(PREF_KEY,prefs);renderHome();});
     $('studyKindSelect').addEventListener('change',()=>{prefs.kind=normKind($('studyKindSelect').value);prefs.newCategory='all';saveJSON(PREF_KEY,prefs);renderHome();});
     $('newCategory').addEventListener('change',()=>{prefs.newCategory=$('newCategory').value;saveJSON(PREF_KEY,prefs);});
+    $('sayExample').onclick=()=>{if(revealed&&current&&BY_ID.has(current.id))say(BY_ID.get(current.id).examplePt);};
     $('startToday').addEventListener('click',()=>startSession('today','all',false));
+    $('grammarToday').onclick=()=>{const groups=LESSONS.filter(l=>l.id.startsWith('grammar-'));const due=groups.find(l=>lessonDueCount(l.id)>0);const next=due||groups.find(l=>l.cards.some(c=>!lessonRecord(l.id+'::'+c.id)))||groups[0];if(next){startLessonSession(next.id,!!due);queue=queue.slice(0,19);session.initialTotal=queue.length+1;saveSession();renderStudy();}};
     $('startNew').addEventListener('click',()=>startSession('new'));
     $('startReview').addEventListener('click',()=>startSession('review'));
     $('startWeak').addEventListener('click',()=>startSession('weak'));

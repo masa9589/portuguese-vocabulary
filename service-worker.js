@@ -1,5 +1,5 @@
-const CACHE_NAME = 'meu-vocab-v06-20261201';
-const CORE = ['./','./index.html','./style.css','./app.js','./vocabulary.js','./lessons.js','./audio.js','./manifest.webmanifest','./pwa.js','./icon.svg','./icon-192.png','./icon-512.png'];
+const CACHE_NAME = 'meu-vocab-v07-20261223';
+const CORE = ['./','./index.html','./style.css','./app.js','./vocabulary.js','./lessons.js','./grammar.js','./update.js','./audio.js','./manifest.webmanifest','./pwa.js','./icon.svg','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.addAll(CORE.map(path=>new Request(path,{cache:"reload"})))).then(()=>self.skipWaiting()));
 });
